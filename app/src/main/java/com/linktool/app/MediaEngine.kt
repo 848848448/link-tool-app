@@ -21,6 +21,9 @@ import java.util.Locale
  *   runtime for signature handling.
  * - yt-dlp self-update is checked on first run and then at most weekly,
  *   because YouTube changes often.
+ * - Hosts routed straight to yt-dlp include YouTube (and YouTube Music,
+ *   via the youtube.com suffix match), archive.org, SoundCloud, Bandcamp
+ *   artist pages and Audiomack, as well as the other media sites below.
  */
 object MediaEngine {
 
@@ -29,7 +32,8 @@ object MediaEngine {
         "instagram.com", "tiktok.com", "x.com", "twitter.com",
         "vimeo.com", "dailymotion.com", "twitch.tv", "soundcloud.com",
         "reddit.com", "streamable.com", "vk.com", "ok.ru",
-        "bitchute.com", "rumble.com", "odysee.com"
+        "bitchute.com", "rumble.com", "odysee.com",
+        "archive.org", "bandcamp.com", "audiomack.com"
     )
 
     fun isMediaUrl(url: String): Boolean {
