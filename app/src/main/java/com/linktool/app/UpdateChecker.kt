@@ -17,13 +17,22 @@ import java.util.concurrent.TimeUnit
  * yiddish-ai-app: every release publishes a version.json next to the APK;
  * the app fetches it, compares version_code with its own, and installs
  * a newer APK in place via FileProvider.
+ * The release notes ("notes" in version.json) and the update prompt
+ * are in ENGLISH only; the rest of the app UI is Yiddish.
+ * A failed check never breaks the app -- check() just returns null
+ * and the app continues normally.
  */
 object UpdateChecker {
 
     private const val VERSION_URL =
         "https://github.com/848848448/link-tool-app/releases/latest/download/version.json"
 
-    data class UpdateInfo(val version: String, val versionCode: Int, val apkUrl: String)
+    data class UpdateInfo(
+        val version: String,
+        val versionCode: Int,
+        val apkUrl: String,
+        val notes: String = ""
+    )
 
     /** Returns update info when a newer release exists, else null. */
     suspend fun check(context: Context): UpdateInfo? = withContext(Dispatchers.IO) {
@@ -43,7 +52,7 @@ object UpdateChecker {
                     "https://github.com/848848448/link-tool-app/releases/download/" +
                         "v$version/link-tool-v$version.apk"
                 }
-                UpdateInfo(version, code, apkUrl)
+                UpdateInfo(version, code, apkUrl, json.optString("notes", ""))
             }
         } catch (e: Exception) {
             null
@@ -54,40 +63,38 @@ object UpdateChecker {
     suspend fun downloadAndInstall(
         context: Context,
         apkUrl: String,
-        onProgress: (Int) -> Unit
+        onProgress: (Int) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
         val client = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
             .build()
         val resp = client.newCall(Request.Builder().url(apkUrl).build()).execute()
-        resp.use {
-            if (!it.isSuccessful) throw Exception("HTTP ${it.code}")
-            val body = it.body ?: throw Exception("ליידיקער ענטפֿער")
-            val total = body.contentLength()
-            val apk = File(context.cacheDir, "link-tool-update.apk")
-            var done = 0L
-            body.byteStream().use { input ->
-                apk.outputStream().use { out ->
-                    val buf = ByteArray(8192)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        done += n
-                        if (total > 0) onProgress(((done * 100) / total).toInt())
-                    }
+        if (!resp.isSuccessful) throw Exception("Update HTTP ${resp.code}")
+        val apkFile = File(context.cacheDir, "link-tool-update.apk")
+        val body = resp.body!!
+        val total = body.contentLength()
+        var done = 0L
+        body.byteStream().use { input ->
+            apkFile.outputStream().use { output ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    output.write(buf, 0, n)
+                    done += n
+                    if (total > 0) onProgress(((done * 100) / total).toInt())
                 }
             }
-            val uri: Uri = FileProvider.getUriForFile(
-                context, "com.linktool.app.fileprovider", apk
-            )
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
         }
+        val uri = FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", apkFile
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        withContext(Dispatchers.Main) { context.startActivity(intent) }
     }
 }
