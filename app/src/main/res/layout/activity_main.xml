@@ -21,7 +21,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="לייג אַריין אַ לינק און לאָד אַראָפּ — ווידעא, מוזיק, טעקע אָדער אַ וועבזייַטל"
+            android:text="לייג אַריין אַ לינק און לאָד אַראָפּ — ווידעא, מוזיק, טעקע אָדער אַ וועבזײַטל"
             android:textSize="15sp" />
 
         <EditText
@@ -62,24 +62,23 @@
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="12dp"
             android:max="100"
             android:visibility="gone" />
 
         <TextView
             android:id="@+id/progressText"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="4dp"
             android:text="פּראָגרעס: 0%"
             android:visibility="gone" />
 
         <TextView
             android:id="@+id/statusText"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:textSize="15sp" />
+            android:layout_marginTop="6dp" />
 
         <LinearLayout
             android:id="@+id/queueList"
@@ -91,8 +90,15 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="10dp"
             android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/searchButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="זוכן" />
 
             <Button
                 android:id="@+id/libraryButton"
@@ -107,6 +113,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="היסטאָריע" />
+
         </LinearLayout>
 
         <Button
@@ -114,36 +121,33 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="סעטטינגס: קוקיז אַריינלייגן" />
+            android:text="סעטטינגס" />
 
         <TextView
             android:id="@+id/cookiesStatus"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="קיין קוקיז נישט אַריינגעלייגט"
-            android:textSize="14sp" />
+            android:layout_marginTop="2dp" />
 
         <Button
             android:id="@+id/updateButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:text="קאָנטראָלירן דערהייַנטיקונגען" />
+            android:layout_marginTop="6dp"
+            android:text="קאָנטראָלירן דערהײַנטיקונגען" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
+            android:layout_marginTop="16dp"
             android:text="געזיכערטע טעקעס"
-            android:textSize="19sp"
+            android:textSize="18sp"
             android:textStyle="bold" />
 
         <LinearLayout
             android:id="@+id/downloadsList"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
             android:orientation="vertical" />
 
     </LinearLayout>
