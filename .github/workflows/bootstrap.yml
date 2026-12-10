@@ -109,7 +109,7 @@ jobs:
           retention-days: 7
       - name: Set KEYSTORE_B64 secret (best-effort)
         run: |
-          echo "$B64" | gh secret set KEYSTORE_B64 --repo 848848448/link-tool-app || echo "gh secret set failed (set KEYSTORE_B64 from the artifact instead)"
+          gh secret set KEYSTORE_B64 --repo 848848448/link-tool-app --body "$(cat link-tool-keystore.b64)" || echo "gh secret set failed (set KEYSTORE_B64 from the artifact instead)"
         env:
           B64: ${{ secrets.KEYSTORE_B64 }}
           GH_TOKEN: ${{ github.token }}
