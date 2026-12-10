@@ -1,11 +1,13 @@
 name: Release
 
 # Normal release (workflow_dispatch only), like the owner's other apps.
-# Restores the signing keystore from the KEYSTORE_B64 / KEYSTORE_PASSWORD /
-# KEY_PASSWORD repo secrets and FAILS if any of them is missing, so a
+# Decrypts the signing keystore from keystore/keystore.p12.enc (committed
+# by the one-off bootstrap run, encrypted with the keystore password)
+# using the KEYSTORE_PASSWORD repo secret, and FAILS if the encrypted
+# file or the KEYSTORE_PASSWORD / KEY_PASSWORD secrets are missing, so a
 # release can never silently sign with a different key and break in-place
-# updates. The keystore itself was created by the one-off bootstrap run
-# (.github/workflows/bootstrap.yml).
+# updates. The keystore itself is never stored or read in plain form
+# anywhere -- no artifact, no secret holds it.
 # Android SDK: the runner's preinstalled SDK is used, with licenses
 # accepted non-interactively. (android-actions/setup-android runs
 # sdkmanager --licenses interactively and dies on its (y/N) prompt.)
@@ -15,9 +17,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release (e.g. 1.0.0)"
+        description: "Version to release (e.g. 1.0.1)"
         required: true
-        default: "1.0.0"
+        default: "1.0.1"
       notes:
         description: "What's new in this release, in ENGLISH (shown in the update prompt)"
         required: false
@@ -46,16 +48,21 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: "8.10"
-      - name: Restore signing keystore from secrets
+      - name: Restore signing keystore from the encrypted file
         run: |
-          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Signing secrets KEYSTORE_B64, KEYSTORE_PASSWORD and KEY_PASSWORD must all be set. Refusing to build an unsigned/wrong-key release."
+          if [ ! -f keystore/keystore.p12.enc ]; then
+            echo "::error::keystore/keystore.p12.enc is missing. Run the bootstrap workflow first."
             exit 1
           fi
-          echo "$KEYSTORE_B64" | base64 -d > app/keystore.p12
+          if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::KEYSTORE_PASSWORD and KEY_PASSWORD secrets must be set. Refusing to build an unsigned/wrong-key release."
+            exit 1
+          fi
+          openssl enc -d -aes-256-cbc -salt -pbkdf2 \
+            -in keystore/keystore.p12.enc -out app/keystore.p12 \
+            -pass env:KEYSTORE_PASSWORD
           ls -l app/keystore.p12
         env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       - name: Build signed release APK
