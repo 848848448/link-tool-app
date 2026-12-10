@@ -65,7 +65,7 @@ jobs:
             -keystore app/keystore.p12 -storetype PKCS12 \
             -alias linktool -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Link Tool, O=Link Tool, C=US" \
-            -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD"
+            -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD"
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
