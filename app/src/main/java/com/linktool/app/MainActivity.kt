@@ -21,7 +21,10 @@ import java.io.File
 import java.util.Locale
 
 /** One screen: paste a link, download, progress, and the list of
- *  downloaded items with Open and Share. UI labels in Yiddish. */
+ *  downloaded items with Open and Share. UI labels in Yiddish.
+ *  A download runs the 6-step hunt chain (Google, yt-dlp, direct/page
+ *  grab, yt-dlp on the page, in-site hunt); success is an actual file,
+ *  and if no way finds one the status says so in one clean line. */
 class MainActivity : Activity() {
 
     private lateinit var linkInput: EditText
@@ -98,7 +101,7 @@ class MainActivity : Activity() {
         statusText.text = "לאָד אַראָפּ…"
         scope.launch {
             try {
-                val files = Downloader.download(
+                val outcome = Downloader.download(
                     this@MainActivity, url,
                     onProgress = { pct, done, total ->
                         progressBar.post {
@@ -113,10 +116,10 @@ class MainActivity : Activity() {
                     onStatus = { msg -> statusText.post { statusText.text = msg } }
                 )
                 statusText.post {
-                    statusText.text = if (files.isEmpty()) {
-                        "נישט געזיכערט"
+                    statusText.text = if (outcome.foundFile) {
+                        "געזיכערט: " + outcome.files.joinToString(", ") { it.name }
                     } else {
-                        "געזיכערט: " + files.joinToString(", ") { it.name }
+                        "אַלע וועגן פּרוּווט — קיין טעקע נישט געפֿונען אויף דעם לינק"
                     }
                 }
             } catch (e: Downloader.FolderException) {
