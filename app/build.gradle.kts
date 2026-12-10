@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "com.linktool.app"
     compileSdk = 34
+buildFeatures { buildConfig = true }
 
     defaultConfig {
         applicationId = "com.linktool.app"
@@ -50,6 +51,7 @@ android {
 dependencies {
     implementation("org.jetbrains.kotlin:kotlin-stdlib:2.0.20")
     implementation("androidx.core:core-ktx:1.13.1")
+implementation("androidx.activity:activity-ktx:1.9.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // No yt-dlp library in v1.0.0: the upstream ytdlp-android repo was
