@@ -24,8 +24,23 @@ import java.util.Locale
  * Until then, download() throws and the hunt chain moves on: media-site
  * links still go through the direct/page-grab and in-site hunt steps,
  * which find direct media files on many of those pages.
+ *
+ * Quality choice is wired at this boundary: when the engine offers
+ * formats, chooseFormat (QualityPrefs) picks one -- best quality or
+ * the user's remembered pick. In this build the stub throws before
+ * any format is offered, so the picker cannot be exercised yet.
  */
 object MediaEngine {
+
+    /** One downloadable format the engine offers for a media link:
+     *  the format id yt-dlp would use, a human label, the file size
+     *  in bytes (0 when unknown), and whether it is the best quality. */
+    data class FormatOption(
+        val id: String,
+        val label: String,
+        val sizeBytes: Long = 0,
+        val isBest: Boolean = false
+    )
 
     // Hosts that WOULD route straight to yt-dlp. Kept so the chain can
     // still recognise them and show the yt-dlp step being tried.
@@ -62,10 +77,11 @@ object MediaEngine {
         url: String,
         dir: File,
         onProgress: (Int, Long, Long) -> Unit,
-        onStatus: (String) -> Unit
+        onStatus: (String) -> Unit,
+        chooseFormat: (suspend (List<FormatOption>) -> FormatOption?)? = null
     ): File? {
-        throw Exception(
-            "yt-dlp route is not available in this build (no yt-dlp library)"
-        )
+        // BLOCKED: no yt-dlp library resolves for this build (see the
+        // class comment). The chain catches this and moves on.
+        throw Exception("yt-dlp route is not available in this build (no yt-dlp library)")
     }
 }
