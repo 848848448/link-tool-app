@@ -52,7 +52,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    // yt-dlp engine (JitPack). The upstream yausername repo is gone from
-    // GitHub, but JitPack serves its cached 0.9.0 build; see README.
-    implementation("com.github.yausername.ytdlp-android:ytdlp-android:0.9.0")
+    // No yt-dlp library in v1.0.0: the upstream ytdlp-android repo was
+    // deleted from GitHub and JitPack answers 401 for its coordinates,
+    // and the forks found are full apps, not libraries. The media
+    // engine is a stub (see MediaEngine.kt) until a usable yt-dlp
+    // library is available; the hunt chain still finds direct media.
 }
