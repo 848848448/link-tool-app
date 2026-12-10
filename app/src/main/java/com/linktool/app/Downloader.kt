@@ -93,11 +93,16 @@ object Downloader {
         return if (out.isEmpty()) null else out.joinToString("; ")
     }
 
+    // 60s STALL timeout (time between bytes), NOT a total cap: a slow
+    // file (e.g. a 33 MB audio file on a slow network) must be allowed
+    // to keep trickling, however long it takes in total. A connection
+    // that goes quiet for 60s gives up, so the chain can move on to
+    // the next way and retry there.
     private fun client(followRedirects: Boolean): OkHttpClient =
         OkHttpClient.Builder()
             .followRedirects(followRedirects)
             .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
             .build()
 
     suspend fun download(
