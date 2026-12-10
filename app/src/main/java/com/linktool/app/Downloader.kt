@@ -18,28 +18,32 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Download engine. Routing order:
- *  1. Google Drive file links (with the large-file confirm flow) /
- *     Google Docs / Sheets / Slides exports.
- *  2. Media sites (YouTube, Facebook, Instagram, TikTok, X, Vimeo, ...) -> yt-dlp.
- *  3. Everything else: direct download; a web page is saved as .html plus a
- *     JSON analysis, and media embedded in the page is grabbed too.
+ * Download engine. For one pasted link the app hunts through every way
+ * in order, stopping at the first success, and shows which way is being
+ * tried (Yiddish status line):
+ *  1. Google Drive file links (large-file confirm flow) / Google Docs /
+ *     Sheets / Slides exports.
+ *  2. Known yt-dlp site -> yt-dlp route.
+ *  3. Direct route: file download, or page save + tag-media grab +
+ *     raw-source scan grab (with the grab rules and Referer).
+ *  4. If the page route saved the page but got no media -> yt-dlp on
+ *     the page URL itself (generic extraction).
+ *  5. Last way: in-site hunt -- same-site links, scored, top 8, each
+ *     tried as a file or as a page with the same media scan/grab.
+ *  6. If every way fails: one clean line that all ways were tried and
+ *     no downloadable file was found on this link.
+ * Success = an actual media/file download, not just saving the page.
  */
 object Downloader {
 
     class FolderException(message: String) : Exception(message)
 
+    /** Files produced, and whether an actual file/media was downloaded. */
+    data class DownloadOutcome(val files: List<File>, val foundFile: Boolean)
+
     const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
-
-    private val MEDIA_HOSTS = listOf(
-        "youtube.com", "youtu.be", "facebook.com", "fb.watch",
-        "instagram.com", "tiktok.com", "x.com", "twitter.com",
-        "vimeo.com", "dailymotion.com", "twitch.tv", "soundcloud.com",
-        "reddit.com", "streamable.com", "vk.com", "ok.ru",
-        "bitchute.com", "rumble.com", "odysee.com"
-    )
 
     // Raw-HTML scan for media URLs hidden in JS player config.
     // The part before the extension must NOT contain &, ; or , -- escaped
@@ -56,6 +60,11 @@ object Downloader {
     private val ATTR_REGEX = { name: String ->
         Regex("""$name\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     }
+    private val HUNT_KEYWORDS = listOf(
+        "download", "watch", "listen", "play", "video", "audio",
+        "shiur", "news", "item", "post", "track", "song",
+        "lecture", "class", "daf"
+    )
 
     fun downloadsDir(context: Context): File {
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
@@ -96,39 +105,84 @@ object Downloader {
         rawUrl: String,
         onProgress: (Int, Long, Long) -> Unit,
         onStatus: (String) -> Unit
-    ): List<File> = withContext(Dispatchers.IO) {
+    ): DownloadOutcome = withContext(Dispatchers.IO) {
         val dir = downloadsDir(context)
         var url = rawUrl.trim()
         if (!url.contains("://")) url = "https://$url"
         val host = URL(url).host.lowercase(Locale.US)
-        when {
-            host == "drive.google.com" || host.endsWith(".drive.google.com") -> {
-                if (URL(url).path.contains("/folders/")) {
-                    throw FolderException(
-                        "גוגל דרייוו פֿאָלדערס קומען שפּעטער — פֿאַר v1 נאָר טעקעס"
+        var ytdlpTried = false
+        // 1. Google routes.
+        if (host == "drive.google.com" || host.endsWith(".drive.google.com")) {
+            if (URL(url).path.contains("/folders/")) {
+                throw FolderException(
+                    "גוגל דרייוו פֿאָלדערס קומען שפּעטער — פֿאַר v1 נאָר טעקעס"
+                )
+            }
+            val id = driveId(url)
+            if (id != null) {
+                onStatus("פּרוּווט גוגל דרייוו…")
+                try {
+                    return@withContext DownloadOutcome(
+                        downloadDrive(context, id, dir, onProgress, onStatus), true
                     )
+                } catch (e: Exception) {
+                    onStatus("גוגל דרייוו נישט געלונגען — פּרוּווט ווײַטער…")
                 }
-                val id = driveId(url)
-                    ?: throw IllegalArgumentException("קיין גוגל דרייוו טעקע־לינק נישט געפֿונען")
-                downloadDrive(context, id, dir, onProgress, onStatus)
             }
-            host == "docs.google.com" -> {
-                val kind = when {
-                    url.contains("/document/d/") -> "document"
-                    url.contains("/spreadsheets/d/") -> "spreadsheets"
-                    url.contains("/presentation/d/") -> "presentation"
-                    else -> throw IllegalArgumentException("קיין גוגל דאָק נישט געפֿונען")
+        } else if (host == "docs.google.com") {
+            val kind = when {
+                url.contains("/document/d/") -> "document"
+                url.contains("/spreadsheets/d/") -> "spreadsheets"
+                url.contains("/presentation/d/") -> "presentation"
+                else -> null
+            }
+            val id = kind?.let { Regex("/d/([^/]+)").find(url)?.groupValues?.get(1) }
+            if (kind != null && id != null) {
+                onStatus("פּרוּווט גוגל דאָק…")
+                try {
+                    return@withContext DownloadOutcome(
+                        downloadGoogleExport(context, kind, id, dir, onProgress, onStatus), true
+                    )
+                } catch (e: Exception) {
+                    onStatus("גוגל דאָק נישט געלונגען — פּרוּווט ווײַטער…")
                 }
-                val id = Regex("/d/([^/]+)").find(url)?.groupValues?.get(1)
-                    ?: throw IllegalArgumentException("קיין גוגל דאָק־ID נישט געפֿונען")
-                downloadGoogleExport(context, kind, id, dir, onProgress, onStatus)
             }
-            MediaEngine.isMediaUrl(url) -> {
-                val f = MediaEngine.download(context, url, dir, onProgress, onStatus)
-                listOfNotNull(f)
-            }
-            else -> directRoute(context, url, dir, onProgress, onStatus)
         }
+        // 2. Known yt-dlp site.
+        if (MediaEngine.isMediaUrl(url)) {
+            ytdlpTried = true
+            onStatus("פּרוּווט yt-dlp…")
+            try {
+                val f = MediaEngine.download(context, url, dir, onProgress, onStatus)
+                if (f != null) return@withContext DownloadOutcome(listOf(f), true)
+            } catch (e: Exception) {
+                onStatus("yt-dlp נישט געלונגען — פּרוּווט ווײַטער…")
+            }
+        }
+        // 3. Direct route: file, or page save + media grab.
+        onStatus("פּרוּווט דירעקט אַראָפּלאָדן…")
+        val direct = directRoute(context, url, dir, onProgress, onStatus)
+        val found = direct.any {
+            it.extension.lowercase(Locale.US) !in listOf("html", "json")
+        }
+        if (found) return@withContext DownloadOutcome(direct, true)
+        // 4. Page saved but no media: yt-dlp on the page URL itself.
+        if (!ytdlpTried) {
+            ytdlpTried = true
+            onStatus("פּרוּווט yt-dlp אויף דער זײַט…")
+            try {
+                val f = MediaEngine.download(context, url, dir, onProgress, onStatus)
+                if (f != null) return@withContext DownloadOutcome(direct + f, true)
+            } catch (e: Exception) {
+            }
+        }
+        // 5. Last way: hunt inside the site.
+        onStatus("זוכט אויף דער זײַט אַליין…")
+        val hunted = huntSite(context, url, dir, onProgress, onStatus)
+        if (hunted.isNotEmpty()) return@withContext DownloadOutcome(direct + hunted, true)
+        // 6. Every way failed.
+        onStatus("אַלע וועגן פּרוּווט — קיין טעקע נישט געפֿונען אויף דעם לינק")
+        return@withContext DownloadOutcome(direct, false)
     }
 
     private fun driveId(url: String): String? {
@@ -215,7 +269,7 @@ object Downloader {
     }
 
     // ---------- Direct route ----------
-    private fun directRoute(
+    private suspend fun directRoute(
         context: Context,
         url: String,
         dir: File,
@@ -244,7 +298,7 @@ object Downloader {
 
     /** Save the page (.html, keeping the page's own name) + JSON analysis,
      *  then grab media embedded in the page. */
-    private fun savePageAndMedia(
+    private suspend fun savePageAndMedia(
         context: Context,
         pageUrl: String,
         html: String,
@@ -257,12 +311,30 @@ object Downloader {
         val htmlFile = uniqueFile(dir, "$base.html")
         htmlFile.writeBytes(htmlBytes)
         val analysis = analysePage(pageUrl, html)
+        val downloaded = grabMediaFromPage(context, pageUrl, html, dir, onProgress, onStatus)
+        analysis.put("downloaded", JSONArray(downloaded.map { it.name }))
+        val jsonFile = uniqueFile(dir, "$base.json")
+        jsonFile.writeText(analysis.toString(2), Charsets.UTF_8)
+        return listOf(htmlFile, jsonFile) + downloaded
+    }
+
+    /** The page-media grab, shared by the direct route and the in-site hunt.
+     *  Grab rule: download all tag media. If there is no tag media but the
+     *  raw scan found 1-3 links, that is a single article -- download those.
+     *  More than 3 means a list page: do not auto-download, the analysis
+     *  JSON lists them all. Playlists (.m3u8/.mpd) go to yt-dlp, never
+     *  saved as playlist files. Grabbed media is fetched with the page
+     *  as Referer (some CDNs return 403 without it). */
+    private suspend fun grabMediaFromPage(
+        context: Context,
+        pageUrl: String,
+        html: String,
+        dir: File,
+        onProgress: (Int, Long, Long) -> Unit,
+        onStatus: (String) -> Unit
+    ): List<File> {
         val tagMedia = tagMediaUrls(pageUrl, html)
         val rawMedia = rawMediaUrls(html)
-        // Grab rule: download all tag media. If there is no tag media but the
-        // raw scan found 1-3 links, that is a single article -- download
-        // those. More than 3 means a list page: do not auto-download, the
-        // analysis JSON lists them all.
         val toDownload: List<String> = when {
             tagMedia.isNotEmpty() -> tagMedia
             rawMedia.size in 1..3 -> rawMedia
@@ -272,22 +344,111 @@ object Downloader {
         for (mediaUrl in toDownload.distinct()) {
             try {
                 if (isPlaylist(mediaUrl)) {
-                    // Playlists go to the yt-dlp engine, never saved as files.
                     val f = MediaEngine.download(context, mediaUrl, dir, onProgress, onStatus)
                     if (f != null) downloaded.add(f)
                 } else {
-                    // Referer = the page itself: some CDNs (CloudFront)
-                    // return 403 without it.
                     downloaded.add(downloadFileUrl(context, mediaUrl, dir, null, pageUrl, onProgress))
                 }
             } catch (e: Exception) {
                 onStatus("קען נישט אַראָפּלאָדן מעדיע: $mediaUrl")
             }
         }
-        analysis.put("downloaded", JSONArray(downloaded.map { it.name }))
-        val jsonFile = uniqueFile(dir, "$base.json")
-        jsonFile.writeText(analysis.toString(2), Charsets.UTF_8)
-        return listOf(htmlFile, jsonFile) + downloaded
+        return downloaded
+    }
+
+    // ---------- Step 5: in-site hunt ----------
+    private suspend fun huntSite(
+        context: Context,
+        pageUrl: String,
+        dir: File,
+        onProgress: (Int, Long, Long) -> Unit,
+        onStatus: (String) -> Unit
+    ): List<File> {
+        val html = fetchPageHtml(context, pageUrl) ?: return emptyList()
+        val host = URL(pageUrl).host.lowercase(Locale.US)
+        for (cand in scoreLinks(pageUrl, html, host).take(8)) {
+            try {
+                val got = tryCandidate(context, cand.url, pageUrl, dir, onProgress, onStatus)
+                if (got.isNotEmpty()) return got
+            } catch (e: Exception) {
+                // Next candidate.
+            }
+        }
+        return emptyList()
+    }
+
+    private fun fetchPageHtml(context: Context, url: String): String? {
+        val http = client(true)
+        val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).apply {
+            cookieHeaderFor(URL(url).host, context)?.let { header("Cookie", it) }
+        }.build()
+        val resp = http.newCall(req).execute()
+        resp.use {
+            if (!it.isSuccessful) return null
+            val ct = it.header("Content-Type", "") ?: ""
+            if (!ct.contains("text/html", ignoreCase = true)) return null
+            return decodeHtml(it.body!!.bytes(), it.header("Content-Type"))
+        }
+    }
+
+    private data class ScoredLink(val url: String, val score: Int)
+
+    /** Same-site links, scored by keywords in URL/text, +1 if the path
+     *  contains a digit. Only links with a positive score are kept. */
+    private fun scoreLinks(pageUrl: String, html: String, host: String): List<ScoredLink> {
+        val out = mutableMapOf<String, Int>()
+        val anchorRegex = Regex(
+            """<a[^>]+href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>""",
+            RegexOption.IGNORE_CASE
+        )
+        anchorRegex.findAll(html).forEach { m ->
+            val resolved = resolveUrl(pageUrl, m.groupValues[1]) ?: return@forEach
+            if (!resolved.startsWith("http")) return@forEach
+            val uHost = try {
+                URL(resolved).host.lowercase(Locale.US)
+            } catch (e: Exception) {
+                return@forEach
+            }
+            if (uHost != host) return@forEach
+            val text = cleanText(m.groupValues[2])
+            val hay = (resolved + " " + text).lowercase(Locale.US)
+            var score = HUNT_KEYWORDS.count { hay.contains(it) }
+            if (URL(resolved).path.any { it.isDigit() }) score += 1
+            if (score > 0) out[resolved] = maxOf(out[resolved] ?: 0, score)
+        }
+        return out.entries.sortedByDescending { it.value }
+            .map { ScoredLink(it.key, it.value) }
+    }
+
+    /** One hunt candidate: a file is downloaded; a page gets the same
+     *  media scan/grab, with the pasted page as Referer. */
+    private suspend fun tryCandidate(
+        context: Context,
+        candUrl: String,
+        referer: String,
+        dir: File,
+        onProgress: (Int, Long, Long) -> Unit,
+        onStatus: (String) -> Unit
+    ): List<File> {
+        val http = client(true)
+        val req = Request.Builder().url(candUrl).header("User-Agent", USER_AGENT)
+            .header("Referer", referer).apply {
+                cookieHeaderFor(URL(candUrl).host, context)?.let { header("Cookie", it) }
+            }.build()
+        val resp = http.newCall(req).execute()
+        resp.use {
+            if (!it.isSuccessful) return emptyList()
+            val ct = it.header("Content-Type", "") ?: ""
+            val body = it.body ?: return emptyList()
+            if (ct.contains("text/html", ignoreCase = true)) {
+                val bytes = body.bytes()
+                val html = decodeHtml(bytes, it.header("Content-Type"))
+                return grabMediaFromPage(context, candUrl, html, dir, onProgress, onStatus)
+            }
+            val file = uniqueFile(dir, filenameFrom(candUrl, it))
+            streamBody(body.byteStream(), file, body.contentLength(), onProgress)
+            return listOf(file)
+        }
     }
 
     private fun analysePage(pageUrl: String, html: String): JSONObject {
