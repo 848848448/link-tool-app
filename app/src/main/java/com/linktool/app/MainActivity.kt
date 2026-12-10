@@ -1,6 +1,6 @@
 package com.linktool.app
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.app.AlertDialog
 import android.content.ClipboardManager
 import android.content.Context
@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -46,7 +47,7 @@ import java.util.Locale
  *    always best).
  *  - Updates: the update prompt and release notes are in ENGLISH only
  *    (owner requirement); the rest of the UI is Yiddish. */
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
 
     private lateinit var linkInput: EditText
     private lateinit var downloadButton: Button
