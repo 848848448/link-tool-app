@@ -31,14 +31,19 @@ import java.util.Locale
  *  - A download runs the 6-step hunt chain (Google, yt-dlp, direct/page
  *    grab, yt-dlp on the page, in-site hunt); success is an actual file,
  *    and if no way finds one the status says so in one clean line.
- *  - Batch links: one per line, run as a queue, each with its own row.
+ *    A link is fixed first (link fixer) and the exact file is never
+ *    downloaded twice (duplicate guard: "already downloaded").
+ *  - Batch links: one per line, run as a queue, each with its own row
+ *    showing live speed and estimated seconds remaining.
  *  - Share-in: ACTION_SEND / ACTION_VIEW links start downloading at once;
  *    a URL already in the clipboard is pre-filled.
  *  - Pause/resume: pauses the queue (a partial direct file is kept as
  *    .part and resumed with HTTP Range); retry re-runs the whole chain.
  *  - Grab all: when a page's analysis found more media than the auto-grab
  *    took, download everything on that page.
- *  - History and Library live behind their buttons.
+ *  - Search, History and Library live behind their buttons.
+ *  - Settings: import cookies, and the quality toggle (always ask /
+ *    always best).
  *  - Updates: the update prompt and release notes are in ENGLISH only
  *    (owner requirement); the rest of the UI is Yiddish. */
 class MainActivity : Activity() {
@@ -83,6 +88,7 @@ class MainActivity : Activity() {
     private class QueueRow(val link: String) {
         lateinit var progress: ProgressBar
         lateinit var status: TextView
+        lateinit var speed: TextView
         lateinit var retry: Button
         var done = false
     }
@@ -104,6 +110,9 @@ class MainActivity : Activity() {
         downloadButton.setOnClickListener { runDownload() }
         pauseButton.setOnClickListener { togglePause() }
         grabAllButton.setOnClickListener { runGrabAll() }
+        findViewById<Button>(R.id.searchButton).setOnClickListener {
+            startActivity(Intent(this, SearchActivity::class.java))
+        }
         findViewById<Button>(R.id.libraryButton).setOnClickListener {
             startActivity(Intent(this, LibraryActivity::class.java))
         }
@@ -111,7 +120,7 @@ class MainActivity : Activity() {
             startActivity(Intent(this, HistoryActivity::class.java))
         }
         findViewById<Button>(R.id.settingsButton).setOnClickListener {
-            cookiesPicker.launch("*/*")
+            showSettingsDialog()
         }
         findViewById<Button>(R.id.updateButton).setOnClickListener {
             checkForUpdate(manual = true)
@@ -135,6 +144,22 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         prefillFromClipboard()
+    }
+
+    /** Settings: import a cookies.txt file, or the quality toggle
+     *  (always ask / always best). */
+    private fun showSettingsDialog() {
+        val items = arrayOf("קוקיז אַריינלייגן", "קוואַליטעט…")
+        AlertDialog.Builder(this)
+            .setTitle("סעטטינגס")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> cookiesPicker.launch("*/*")
+                    1 -> QualityPrefs.showModeDialog(this)
+                }
+            }
+            .setNegativeButton("אָפּזאָגן", null)
+            .show()
     }
 
     /** Share-in (ACTION_SEND text or ACTION_VIEW link) and re-runs from
@@ -244,6 +269,7 @@ class MainActivity : Activity() {
             )
         }
         val status = TextView(this).apply { text = "וואַרט…" }
+        val speed = TextView(this)
         val retry = Button(this).apply {
             text = "פּרוּווט ווידער"
             visibility = View.GONE
@@ -255,10 +281,12 @@ class MainActivity : Activity() {
         }
         row.progress = progress
         row.status = status
+        row.speed = speed
         row.retry = retry
         container.addView(linkView)
         container.addView(progress)
         container.addView(status)
+        container.addView(speed)
         container.addView(retry)
         queueList.addView(container)
         return row
@@ -267,31 +295,49 @@ class MainActivity : Activity() {
     private suspend fun downloadOne(link: String, row: QueueRow) {
         row.status.text = "לאָד אַראָפּ…"
         row.progress.progress = 0
+        row.speed.text = ""
+        val tracker = SpeedTracker()
         try {
             val outcome = Downloader.download(
                 this@MainActivity, link,
                 onProgress = { pct, done, total ->
+                    val (speed, eta) = tracker.sample(done, total)
                     row.progress.post { row.progress.progress = pct }
+                    row.speed.post {
+                        row.speed.text = if (speed > 0) {
+                            val etaPart = tracker.formatEta(eta).let {
+                                if (it.isNotBlank()) " · $it" else ""
+                            }
+                            "${tracker.formatSpeed(speed)}$etaPart"
+                        } else ""
+                    }
                     progressBar.post {
                         progressBar.visibility = View.VISIBLE
                         progressBar.progress = pct
                         progressText.visibility = View.VISIBLE
+                        val speedPart = if (speed > 0) " · ${tracker.formatSpeed(speed)}" else ""
+                        val etaPart = tracker.formatEta(eta).let {
+                            if (it.isNotBlank()) " · $it" else ""
+                        }
                         progressText.text = if (total > 0) {
-                            "פּראָגרעס: $pct% — ${formatSize(done)} / ${formatSize(total)}"
+                            "פּראָגרעס: $pct% — ${formatSize(done)} / ${formatSize(total)}$speedPart$etaPart"
                         } else {
-                            "פּראָגרעס: $pct% — ${formatSize(done)}"
+                            "פּראָגרעס: $pct% — ${formatSize(done)}$speedPart$etaPart"
                         }
                     }
                 },
                 onStatus = { msg -> row.status.post { row.status.text = msg } }
             )
             row.done = true
-            val resultText = if (outcome.foundFile) {
+            val resultText = if (outcome.alreadyExisted) {
+                "שוין געזיכערט: " + outcome.files.joinToString(", ") { it.name }
+            } else if (outcome.foundFile) {
                 "געזיכערט: " + outcome.files.joinToString(", ") { it.name }
             } else {
                 "אַלע וועגן פּרוּווט — קיין טעקע נישט געפֿונען אויף דעם לינק"
             }
             row.status.text = resultText
+            row.speed.text = ""
             HistoryStore.add(this@MainActivity, link, resultText)
             statusText.text = resultText
             // Grab-all: the page analysis found more media than the
@@ -345,16 +391,22 @@ class MainActivity : Activity() {
         if (media.isEmpty()) return
         grabAllButton.visibility = View.GONE
         statusText.text = "לאָד אַראָפּ אַלץ אויף דער זײַט…"
+        val tracker = SpeedTracker()
         scope.launch {
             try {
                 val files = Downloader.downloadAllMedia(
                     this@MainActivity, pageUrl, media,
                     onProgress = { pct, done, total ->
+                        val (speed, eta) = tracker.sample(done, total)
                         progressBar.post {
                             progressBar.visibility = View.VISIBLE
                             progressBar.progress = pct
                             progressText.visibility = View.VISIBLE
-                            progressText.text = "פּראָגרעס: $pct% — ${formatSize(done)}"
+                            val speedPart = if (speed > 0) " · ${tracker.formatSpeed(speed)}" else ""
+                            val etaPart = tracker.formatEta(eta).let {
+                                if (it.isNotBlank()) " · $it" else ""
+                            }
+                            progressText.text = "פּראָגרעס: $pct% — ${formatSize(done)}$speedPart$etaPart"
                         }
                     },
                     onStatus = { msg -> statusText.post { statusText.text = msg } }
@@ -414,19 +466,28 @@ class MainActivity : Activity() {
     }
 
     private fun refreshDownloads() {
-        val dir = Downloader.downloadDir(this)
+        val dir = Downloader.downloadsDir(this)
         downloadsList.removeAllViews()
-        val files = dir.listFiles()
-            ?.filter { it.isFile && !it.name.endsWith(".part") }
-            ?.sortedByDescending { it.lastModified() } ?: emptyList()
+        val files = dir.walkTopDown()
+            .filter {
+                it.isFile && !it.name.endsWith(".part") &&
+                    !it.name.endsWith(".meta.json") && !it.name.endsWith("_art.jpg")
+            }
+            .sortedByDescending { it.lastModified() }
+            .toList()
         if (files.isEmpty()) {
             downloadsList.addView(TextView(this).apply { text = "נאָך גאָרנישט געזיכערט" })
             return
         }
         for (file in files) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val displayName = try {
+                file.relativeTo(dir).path
+            } catch (e: Exception) {
+                file.name
+            }
             val name = TextView(this).apply {
-                text = "${file.name} (${formatSize(file.length())})"
+                text = "$displayName (${formatSize(file.length())})"
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val open = Button(this).apply {
