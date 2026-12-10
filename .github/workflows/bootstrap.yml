@@ -1,0 +1,122 @@
+name: Bootstrap release
+
+# One-off bootstrap (workflow_dispatch only). Generates a FRESH signing
+# keystore for this app from the KEYSTORE_PASSWORD / KEY_PASSWORD repo
+# secrets, builds the release, signs it with that keystore, publishes
+# the GitHub Release, and uploads the keystore (base64) as a workflow
+# artifact so it can be stored as the KEYSTORE_B64 repo secret.
+#
+# After this run: download the "link-tool-keystore-b64" artifact, set
+# the KEYSTORE_B64 Actions secret from it, then delete the artifact.
+# Future releases use .github/workflows/release.yml, which restores the
+# keystore from KEYSTORE_B64 and FAILS if the secrets are missing -- a
+# release must never silently sign with a different key.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: temurin
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.10
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.10"
+
+      - name: Check keystore passwords are set
+        run: |
+          if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::KEYSTORE_PASSWORD and KEY_PASSWORD secrets must be set before the bootstrap run."
+            exit 1
+          fi
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Generate fresh signing keystore
+        run: |
+          keytool -genkeypair -keystore app/keystore.p12 -storetype PKCS12 \
+            -alias linktool -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+            -dname "CN=Link Tool, O=Link Tool, C=US"
+          ls -l app/keystore.p12
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Build release APK
+        run: gradle assembleRelease --stacktrace
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Prepare release files
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/link-tool-v${{ inputs.version }}.apk"
+          SHA=$(sha256sum "dist/link-tool-v${{ inputs.version }}.apk" | cut -d' ' -f1)
+          SIZE=$(stat -c%s "dist/link-tool-v${{ inputs.version }}.apk")
+          CODE=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts)
+          python3 - "$SHA" "$SIZE" "$CODE" <<'PY'
+          import json, sys
+          sha, size, code = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          version = "${{ inputs.version }}"
+          data = {
+              "version": version,
+              "version_code": code,
+              "apk": f"link-tool-v{version}.apk",
+              "apk_url": f"https://github.com/848848448/link-tool-app/releases/download/v{version}/link-tool-v{version}.apk",
+              "sha256": sha,
+              "size_bytes": size,
+          }
+          with open("dist/version.json", "w") as f:
+              json.dump(data, f, indent=2)
+          print(json.dumps(data, indent=2))
+          PY
+
+      - name: Upload keystore (base64) as artifact
+        run: base64 -w0 app/keystore.p12 > keystore.b64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: link-tool-keystore-b64
+          path: keystore.b64
+          retention-days: 7
+
+      - name: Try to store KEYSTORE_B64 as a repo secret
+        # GITHUB_TOKEN normally cannot manage secrets; this is best-effort.
+        # If it fails, set KEYSTORE_B64 from the artifact by hand.
+        run: |
+          cat keystore.b64 | gh secret set KEYSTORE_B64 --repo "$GITHUB_REPOSITORY" && echo "KEYSTORE_B64 secret set" || echo "gh secret set did not work; set KEYSTORE_B64 from the artifact manually"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          name: Link Tool v${{ inputs.version }}
+          files: |
+            dist/link-tool-v${{ inputs.version }}.apk
+            dist/version.json
+          generate_release_notes: true
