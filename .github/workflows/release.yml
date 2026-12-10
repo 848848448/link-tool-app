@@ -6,6 +6,10 @@ name: Release
 # release can never silently sign with a different key and break in-place
 # updates. The keystore itself was created by the one-off bootstrap run
 # (.github/workflows/bootstrap.yml).
+#
+# Android SDK: the runner's preinstalled SDK is used, with licenses
+# accepted non-interactively. (android-actions/setup-android runs
+# sdkmanager --licenses interactively and dies on its (y/N) prompt.)
 
 on:
   workflow_dispatch:
@@ -31,7 +35,13 @@ jobs:
           distribution: temurin
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "Android SDK: $SDK"
+          ls "$SDK" || true
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" || true
 
       - name: Set up Gradle 8.10
         uses: gradle/actions/setup-gradle@v3
