@@ -398,7 +398,7 @@ object Downloader {
             resp.use {
                 val location = it.header("Location")
                 if (it.isRedirect && location != null) {
-                    url = resolveUrl(url, location)
+                    url = resolveUrl(url, location) ?: url
                     return@use
                 }
                 if (!it.isSuccessful) throw IOException("Drive HTTP ${it.code}")
@@ -709,10 +709,10 @@ object Downloader {
             val href = resolveUrl(pageUrl, match.groupValues[1]) ?: return@mapNotNull null
             linkTexts[href] = cleanText(match.groupValues[2])
             href
-        }.distinct()
+        }.distinct().toList()
         val images = IMG_REGEX.findAll(html).mapNotNull { match ->
             resolveUrl(pageUrl, match.groupValues[1])
-        }.distinct()
+        }.distinct().toList()
         val tagMedia = tagMediaUrls(pageUrl, html)
         val rawMedia = rawMediaUrls(html)
         val media = (tagMedia + rawMedia).distinct()
@@ -742,7 +742,7 @@ object Downloader {
     /** Raw-HTML scan: unescape \/ first, then the regex. */
     private fun rawMediaUrls(html: String): List<String> {
         val unescaped = html.replace("\\/", "/")
-        return RAW_MEDIA_REGEX.findAll(unescaped).map { it.value }.distinct().toList()
+        return RAW_MEDIA_REGEX.findAll(unescaped).map { it.value }.distinct().toList().toList()
     }
 
     private fun isPlaylist(url: String): Boolean {
