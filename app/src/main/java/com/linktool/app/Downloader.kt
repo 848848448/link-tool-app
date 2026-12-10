@@ -9,6 +9,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URL
@@ -33,13 +34,22 @@ import java.util.concurrent.TimeUnit
  *  6. If every way fails: one clean line that all ways were tried and
  *     no downloadable file was found on this link.
  * Success = an actual media/file download, not just saving the page.
+ *
+ * File downloads are resumable: a download writes to a .part file and
+ * a later attempt resumes it with an HTTP Range request.
  */
 object Downloader {
 
     class FolderException(message: String) : Exception(message)
 
-    /** Files produced, and whether an actual file/media was downloaded. */
-    data class DownloadOutcome(val files: List<File>, val foundFile: Boolean)
+    /** Files produced, whether an actual file/media was downloaded, and
+     *  all media the page analysis found (for the "grab all" action). */
+    data class DownloadOutcome(
+        val files: List<File>,
+        val foundFile: Boolean,
+        val pageMedia: List<String> = emptyList(),
+        val pageUrl: String? = null
+    )
 
     const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
@@ -65,6 +75,10 @@ object Downloader {
         "shiur", "news", "item", "post", "track", "song",
         "lecture", "class", "daf"
     )
+
+    // Media found on the most recently saved page (for "grab all").
+    private var lastPageMedia: List<String> = emptyList()
+    private var lastPageUrl: String? = null
 
     fun downloadsDir(context: Context): File {
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
@@ -112,6 +126,8 @@ object Downloader {
         onStatus: (String) -> Unit
     ): DownloadOutcome = withContext(Dispatchers.IO) {
         val dir = downloadsDir(context)
+        lastPageMedia = emptyList()
+        lastPageUrl = null
         var url = rawUrl.trim()
         if (!url.contains("://")) url = "https://$url"
         val host = URL(url).host.lowercase(Locale.US)
@@ -170,24 +186,50 @@ object Downloader {
         val found = direct.any {
             it.extension.lowercase(Locale.US) !in listOf("html", "json")
         }
-        if (found) return@withContext DownloadOutcome(direct, true)
+        if (found) return@withContext DownloadOutcome(direct, true, lastPageMedia, lastPageUrl)
         // 4. Page saved but no media: yt-dlp on the page URL itself.
         if (!ytdlpTried) {
             ytdlpTried = true
             onStatus("פּרוּווט yt-dlp אויף דער זײַט…")
             try {
                 val f = MediaEngine.download(context, url, dir, onProgress, onStatus)
-                if (f != null) return@withContext DownloadOutcome(direct + f, true)
+                if (f != null) return@withContext DownloadOutcome(direct + f, true, lastPageMedia, lastPageUrl)
             } catch (e: Exception) {
             }
         }
         // 5. Last way: hunt inside the site.
         onStatus("זוכט אויף דער זײַט אַליין…")
         val hunted = huntSite(context, url, dir, onProgress, onStatus)
-        if (hunted.isNotEmpty()) return@withContext DownloadOutcome(direct + hunted, true)
+        if (hunted.isNotEmpty()) return@withContext DownloadOutcome(direct + hunted, true, lastPageMedia, lastPageUrl)
         // 6. Every way failed.
         onStatus("אַלע וועגן פּרוּווט — קיין טעקע נישט געפֿונען אויף דעם לינק")
-        return@withContext DownloadOutcome(direct, false)
+        return@withContext DownloadOutcome(direct, false, lastPageMedia, lastPageUrl)
+    }
+
+    /** "Grab all": download every media URL the page analysis found,
+     *  used when the auto-grab rule took only part of a list page. */
+    suspend fun downloadAllMedia(
+        context: Context,
+        pageUrl: String,
+        mediaUrls: List<String>,
+        onProgress: (Int, Long, Long) -> Unit,
+        onStatus: (String) -> Unit
+    ): List<File> = withContext(Dispatchers.IO) {
+        val dir = downloadsDir(context)
+        val out = mutableListOf<File>()
+        for (mediaUrl in mediaUrls.distinct()) {
+            try {
+                if (isPlaylist(mediaUrl)) {
+                    val f = MediaEngine.download(context, mediaUrl, dir, onProgress, onStatus)
+                    if (f != null) out.add(f)
+                } else {
+                    out.add(downloadFileUrl(context, mediaUrl, dir, null, pageUrl, onProgress))
+                }
+            } catch (e: Exception) {
+                onStatus("קען נישט אַראָפּלאָדן מעדיע: $mediaUrl")
+            }
+        }
+        out
     }
 
     private fun driveId(url: String): String? {
@@ -316,6 +358,8 @@ object Downloader {
         val htmlFile = uniqueFile(dir, "$base.html")
         htmlFile.writeBytes(htmlBytes)
         val analysis = analysePage(pageUrl, html)
+        lastPageMedia = (tagMediaUrls(pageUrl, html) + rawMediaUrls(html)).distinct()
+        lastPageUrl = pageUrl
         val downloaded = grabMediaFromPage(context, pageUrl, html, dir, onProgress, onStatus)
         analysis.put("downloaded", JSONArray(downloaded.map { it.name }))
         val jsonFile = uniqueFile(dir, "$base.json")
@@ -556,7 +600,10 @@ object Downloader {
         return try { URL(URL(base), r).toString() } catch (e: Exception) { null }
     }
 
-    // ---------- generic file download ----------
+    // ---------- generic file download (resumable) ----------
+    // Downloads write to a .part file first. If a .part file already
+    // exists for this URL, the request resumes it with HTTP Range, so
+    // pausing and resuming (or a retry) does not start from zero.
     fun downloadFileUrl(
         context: Context,
         url: String,
@@ -565,21 +612,68 @@ object Downloader {
         referer: String?,
         onProgress: (Int, Long, Long) -> Unit
     ): File {
+        val predicted = predictedName(url)
+        val part = File(dir, "$predicted.part")
+        var startAt = if (part.exists()) part.length() else 0L
         val http = client(true)
         val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).apply {
             if (referer != null) header("Referer", referer)
             cookieHeaderFor(URL(url).host, context)?.let { header("Cookie", it) }
+            if (startAt > 0) header("Range", "bytes=$startAt-")
         }.build()
         val resp = http.newCall(req).execute()
         resp.use {
+            if (it.code == 416 && part.exists() && part.length() > 0) {
+                // Already fully downloaded; the part file is the file.
+                val file = uniqueFile(dir, predicted)
+                if (!part.renameTo(file)) {
+                    part.copyTo(file, overwrite = true)
+                    part.delete()
+                }
+                return file
+            }
             if (!it.isSuccessful) throw IOException("HTTP ${it.code} פֿאַר $url")
             val body = it.body ?: throw IOException("ליידיקער ענטפֿער")
             var name = filenameFrom(url, it)
             if ((name == "export" || name == "download") && suggestedName != null) name = suggestedName
+            val actualPart = File(dir, "$name.part")
+            if (actualPart != part && actualPart.exists()) {
+                startAt = actualPart.length()
+            }
+            val append = it.code == 206
+            if (!append) {
+                actualPart.delete()
+                startAt = 0L
+            }
+            var done = startAt
+            val total = body.contentLength().let { l -> if (l > 0) l + startAt else -1L }
+            body.byteStream().use { ins ->
+                FileOutputStream(actualPart, append).use { fos ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        fos.write(buf, 0, n)
+                        done += n
+                        val pct = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else 0
+                        onProgress(pct, done, total)
+                    }
+                }
+            }
+            onProgress(if (total > 0) 100 else 0, done, total)
             val file = uniqueFile(dir, name)
-            streamBody(body.byteStream(), file, body.contentLength(), onProgress)
+            if (!actualPart.renameTo(file)) {
+                actualPart.copyTo(file, overwrite = true)
+                actualPart.delete()
+            }
             return file
         }
+    }
+
+    private fun predictedName(url: String): String {
+        val path = URL(url).path.substringAfterLast('/')
+        val decoded = try { URLDecoder.decode(path, "UTF-8") } catch (e: Exception) { path }
+        return sanitizeName(decoded)
     }
 
     private fun streamBody(
