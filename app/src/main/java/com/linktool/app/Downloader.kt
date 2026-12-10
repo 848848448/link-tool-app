@@ -866,7 +866,7 @@ object Downloader {
                 val rangeBody = rangeResp.body!!
                 contentLength = rangeBody.contentLength() + startAt
                 streamFrom = rangeBody.byteStream()
-                rangeResp.use { }
+                
             } else {
                 streamFrom = body.byteStream()
             }
